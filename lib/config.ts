@@ -132,6 +132,7 @@ type ConfigEnvKeys =
     | 'FANFOU_USERNAME'
     | 'FANFOU_PASSWORD'
     | 'FANTIA_COOKIE'
+    | 'FC2CMADB_COOKIE'
     | 'GAME_4399'
     | 'GELBOORU_API_KEY'
     | 'GELBOORU_USER_ID'
@@ -481,6 +482,9 @@ export type Config = {
     };
     fantia: {
         cookies?: string;
+    };
+    fc2cmadb: {
+        cookie?: string;
     };
     game4399: {
         cookie?: string;
@@ -1039,6 +1043,9 @@ const calculateValue = () => {
         },
         fantia: {
             cookies: envs.FANTIA_COOKIE,
+        },
+        fc2cmadb: {
+            cookie: envs.FC2CMADB_COOKIE,
         },
         game4399: {
             cookie: envs.GAME_4399,
