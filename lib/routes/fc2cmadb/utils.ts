@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import pMap from 'p-map';
 
 import { config } from '@/config';
 import ConfigNotFoundError from '@/errors/types/config-not-found';
@@ -8,6 +9,9 @@ import { parseDate } from '@/utils/time';
 
 export const baseUrl = 'https://fc2cmadb.com';
 
+const AGE_COOKIE = 'ageVerified=true';
+const REMEMBER_WEB_KEY = 'remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d';
+
 type InertiaPage = {
     component: string;
     props: Record<string, any>;
@@ -16,7 +20,7 @@ type InertiaPage = {
 };
 
 type Article = {
-    title: string;
+    title?: string;
     video_id: number | string;
     image_url?: string | null;
     release_date?: string | null;
@@ -24,6 +28,13 @@ type Article = {
     duration?: string | null;
     censored?: string | null;
     writer?: { name?: string; slug?: string } | null;
+    tags?: Array<{ name?: string }> | null;
+};
+
+type Actress = {
+    id?: number;
+    name?: string;
+    alias_name?: string | null;
 };
 
 type ArticlePaginator = {
@@ -41,16 +52,30 @@ export function resolveLimit(raw: string | undefined, fallback: number): number 
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/**
+ * 组装 Cookie。
+ * - 未配置：仅带 ageVerified=true（详情页/列表页匿名可读）
+ * - 配置的是 remember_web 令牌值：自动补 ageVerified 与固定键名
+ * - 配置的是完整 Cookie 串：补齐 ageVerified 后原样使用
+ */
+function buildCookie(raw?: string): string {
+    if (!raw) {
+        return AGE_COOKIE;
+    }
+    const value = raw.trim();
+    if (/ageVerified=|remember_web|fc2cmadb-session|XSRF-TOKEN|cf_clearance/.test(value)) {
+        return value.includes('ageVerified') ? value : `${AGE_COOKIE}; ${value}`;
+    }
+    return `${AGE_COOKIE}; ${REMEMBER_WEB_KEY}=${value}`;
+}
+
 function buildHeaders(extra: Record<string, string> = {}): Record<string, string> {
     const headers: Record<string, string> = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         'Accept-Language': 'ja,en;q=0.9',
+        Cookie: buildCookie(config.fc2cmadb?.cookie),
         ...extra,
     };
-    const cookie = config.fc2cmadb?.cookie;
-    if (cookie) {
-        headers.Cookie = cookie;
-    }
     return headers;
 }
 
@@ -67,7 +92,7 @@ async function fetchPageData(url: string, cookieRequired = false): Promise<Inert
     const page = JSON.parse(match[1]) as InertiaPage;
     if (page?.component === 'Error' && page?.props?.status === 403) {
         if (cookieRequired) {
-            throw new ConfigNotFoundError('fc2cmadb 演员页需要登录。请配置环境变量 FC2CMADB_COOKIE（登录后浏览器中的 Cookie 字符串），详情见部署文档。');
+            throw new ConfigNotFoundError('fc2cmadb 演员页需要登录。请配置环境变量 FC2CMADB_COOKIE（登录后的 remember_web 令牌），详情见路由说明。');
         }
         throw new Error(`访问 ${url} 被拒绝（403）`);
     }
@@ -94,7 +119,6 @@ export async function fetchArticles(
 
     let page: InertiaPage;
     if (lazy) {
-        // 先取首屏拿 version，再局部重载拿 articles
         const seed = await fetchPageData(url, cookieRequired);
         page = await ofetch<InertiaPage>(targetUrl, {
             headers: buildHeaders({
@@ -115,33 +139,81 @@ export async function fetchArticles(
     return { articles, page };
 }
 
-/** 把文章列表转换成 RSS item，并按 limit 截断 */
-export function toItems(articles: Article[], limit: number): DataItem[] {
-    return articles.slice(0, limit).map((article) => {
-        const link = `${baseUrl}/articles/${article.video_id}`;
-        const item: DataItem = {
-            title: article.title,
-            link,
-            guid: link,
-            pubDate: parseDate(article.release_date ?? article.created_at ?? ''),
-        };
-        const descriptionParts: string[] = [];
-        if (article.writer?.name) {
-            descriptionParts.push(`片商：${article.writer.name}`);
+/**
+ * 抓取单部影片详情。
+ * 详情页首屏含 article；actresses 是 deferred prop，需局部重载获取（匿名即可）。
+ */
+async function fetchArticleDetail(videoId: number | string): Promise<{ article: Article; actresses: Actress[] }> {
+    const url = `${baseUrl}/articles/${videoId}`;
+    const seed = await fetchPageData(url);
+    const article = (seed.props.article ?? { video_id: videoId }) as Article;
+
+    let actresses: Actress[] = [];
+    try {
+        const page = await ofetch<InertiaPage>(url, {
+            headers: buildHeaders({
+                'X-Inertia': 'true',
+                'X-Inertia-Version': seed.version,
+                'X-Inertia-Partial-Component': 'Articles/Show',
+                'X-Inertia-Partial-Data': 'actresses',
+            }),
+        });
+        const raw = page?.props?.actresses;
+        if (Array.isArray(raw)) {
+            actresses = raw as Actress[];
         }
-        if (article.duration) {
-            descriptionParts.push(`时长：${article.duration}`);
-        }
-        if (article.censored) {
-            descriptionParts.push(`码别：${article.censored}`);
-        }
-        descriptionParts.push(`作品 ID：${article.video_id}`);
-        if (article.image_url) {
-            descriptionParts.push(`<br><img src="${article.image_url}" alt="${article.title.replace(/"/g, '&quot;')}" style="max-width:276px;">`);
-        }
-        item.description = descriptionParts.join('<br>');
-        return item;
-    });
+    } catch {
+        // 演员信息拿不到不影响主流程
+    }
+
+    return { article, actresses };
+}
+
+function buildItem(article: Article, actresses: Actress[]): DataItem {
+    const videoId = article.video_id;
+    const link = `${baseUrl}/articles/${videoId}`;
+    const item: DataItem = {
+        title: `FC2-PPV-${videoId} ${article.title ?? ''}`.trim(),
+        link,
+        guid: link,
+        pubDate: parseDate(article.release_date ?? article.created_at ?? ''),
+    };
+
+    const tagNames = (article.tags ?? []).map((tag) => tag.name).filter(Boolean);
+    const actressNames = actresses.map((actress) => actress.name).filter(Boolean);
+    const lines = [
+        `ID：\t${videoId}`,
+        `販売者：\t${article.writer?.name ?? ''}`,
+        `女優：\t${actressNames.join(' ')}`,
+        `モザイク：\t${article.censored ?? ''}`,
+        `販売日：\t${article.release_date ?? ''}`,
+        `収録時間：\t${article.duration ?? ''}`,
+        `タグ：\t${tagNames.join(' ')}`,
+        `リンク：\thttps://adult.contents.fc2.com/article/${videoId}/`,
+    ];
+    if (article.image_url) {
+        lines.push(`<img src="${article.image_url}" alt="FC2-PPV-${videoId}" style="max-width:276px;">`);
+    }
+    item.description = lines.join('<br>');
+    return item;
+}
+
+/** 把文章列表转换成 RSS item：逐部抓取详情，按 limit 截断，限量并发 */
+export async function toItems(articles: Article[], limit: number): Promise<DataItem[]> {
+    const picked = articles.slice(0, limit);
+    const details = await pMap(
+        picked,
+        async (article) => {
+            try {
+                return await fetchArticleDetail(article.video_id);
+            } catch {
+                // 详情抓取失败时退回列表页已有信息
+                return { article, actresses: [] as Actress[] };
+            }
+        },
+        { concurrency: 5 }
+    );
+    return details.map(({ article, actresses }) => buildItem(article, actresses));
 }
 
 /** 根据分页器计算并抓取后续页，直到达到 limit 或没有下一页 */
@@ -185,7 +257,7 @@ export async function collectArticles(
 export function requireCookie(): string {
     const cookie = config.fc2cmadb?.cookie;
     if (!cookie) {
-        throw new ConfigNotFoundError('fc2cmadb 演员页需要登录。请配置环境变量 FC2CMADB_COOKIE（登录后浏览器中的 Cookie 字符串），详情见部署文档。');
+        throw new ConfigNotFoundError('fc2cmadb 演员页需要登录。请配置环境变量 FC2CMADB_COOKIE 为登录后的 remember_web 令牌值，详情见路由说明。');
     }
     return cookie;
 }

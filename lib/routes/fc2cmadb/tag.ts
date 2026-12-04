@@ -14,7 +14,7 @@ export const route: Route = {
     parameters: { tag: '类型标签名，例如 ハメ撮り（中文/日文均可，会自动编码）' },
     handler,
     categories: ['multimedia'],
-    description: `订阅某个类型标签（tags）的最新作品。源站首屏即带文章数据，按 cursor 翻页。可用通用参数 \`?limit=\` 调整条数。`,
+    description: `订阅某个类型标签（tags）的最新作品。每条 item 会抓取影片详情页，包含 ID、販売者、女優、モザイク、販売日、収録時間、タグ 等日文原始字段。源站首屏即带文章数据，按 cursor 翻页。可用通用参数 \`?limit=\` 调整条数。`,
     radar: [
         {
             source: ['fc2cmadb.com/tags/:tag'],
@@ -44,6 +44,6 @@ async function handler(ctx: Context): Promise<Data> {
         title: `FC2CMADB - ${tagName} 类型作品`,
         link: url,
         description: `FC2CMADB ${tagName} 类型的最新作品`,
-        item: toItems(all, limit),
+        item: await toItems(all, limit),
     };
 }

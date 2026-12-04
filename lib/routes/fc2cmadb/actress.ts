@@ -17,14 +17,12 @@ export const route: Route = {
     description: `订阅某位演员（actresses）的最新作品。
 
 :::warning
-源站演员页对未登录访客一律返回 403，因此**必须**自建并配置登录后的 Cookie：
+源站演员页对未登录访客一律返回 403，因此**必须**配置登录后的令牌：
 1. 浏览器登录 fc2cmadb.com（勾选「记住我」）；
-2. 打开开发者工具 → Network → 刷新演员页 → 随便一个请求 → 复制请求头里的 Cookie；
-3. 配置环境变量 \`FC2CMADB_COOKIE\` 为该 Cookie 字符串，重启 RSSHub。
+2. 开发者工具 → Application → Cookies → 复制 \`remember_web_...\` 那一项的 **Value**（一长串 \`eyJpdiI6...\`）；
+3. 配置环境变量 \`FC2CMADB_COOKIE\` 为**这段 Value 令牌本身**即可——\`ageVerified=true\` 与键名由路由自动补齐，无需填写完整 Cookie。填完整 Cookie 也能识别。
 
-实测**最小可用组合**是 \`ageVerified=true\` + \`remember_web_...\`（Laravel 记住我令牌，长期有效）。\`cf_clearance\` 与 \`XSRF-TOKEN\` 并非必需，可直接删掉；\`fc2cmadb-session\` 会过期，不建议单独依赖。
-
-可用通用参数 \`?limit=\` 调整条数。
+每条 item 会抓取影片详情页，包含 ID、販売者、女優、モザイク、販売日、収録時間、タグ 等日文原始字段。可用通用参数 \`?limit=\` 调整条数。
 :::`,
     radar: [
         {
@@ -37,7 +35,7 @@ export const route: Route = {
         requireConfig: [
             {
                 name: 'FC2CMADB_COOKIE',
-                description: '登录 fc2cmadb.com 后浏览器请求头中的完整 Cookie 字符串。源站演员页对未登录访客返回 403。',
+                description: '登录 fc2cmadb.com 后 Application > Cookies 中 remember_web_... 那一项的 Value 令牌本身（无需 ageVerified 与键名，路由自动补齐；填完整 Cookie 也可）。源站演员页对未登录访客返回 403。',
             },
         ],
     },
@@ -71,6 +69,6 @@ async function handler(ctx: Context): Promise<Data> {
         title: `FC2CMADB - ${actressName} 作品`,
         link: url,
         description: `FC2CMADB 演员 ${actressName} 的最新作品`,
-        item: toItems(all, limit),
+        item: await toItems(all, limit),
     };
 }

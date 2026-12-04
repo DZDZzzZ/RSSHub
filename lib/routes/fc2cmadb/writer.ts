@@ -14,7 +14,7 @@ export const route: Route = {
     parameters: { slug: '片商标识，即网址 /writers/ 后的一段，例如 sangou' },
     handler,
     categories: ['multimedia'],
-    description: `订阅某个片商（writers）的最新作品。源站列表通过 Inertia 延迟加载，本路由已处理。可用通用参数 \`?limit=\` 调整条数。`,
+    description: `订阅某个片商（writers）的最新作品。每条 item 会抓取影片详情页，包含 ID、販売者、女優、モザイク、販売日、収録時間、タグ 等日文原始字段。源站列表通过 Inertia 延迟加载，本路由已处理。可用通用参数 \`?limit=\` 调整条数。`,
     radar: [
         {
             source: ['fc2cmadb.com/writers/:slug'],
@@ -51,6 +51,6 @@ async function handler(ctx: Context): Promise<Data> {
         title: `FC2CMADB - ${writerName} 作品`,
         link: url,
         description: `FC2CMADB 片商 ${writerName} 的最新作品`,
-        item: toItems(all, limit),
+        item: await toItems(all, limit),
     };
 }
