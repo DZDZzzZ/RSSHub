@@ -92,7 +92,7 @@ async function fetchPageData(url: string, cookieRequired = false): Promise<Inert
     const page = JSON.parse(match[1]) as InertiaPage;
     if (page?.component === 'Error' && page?.props?.status === 403) {
         if (cookieRequired) {
-            throw new ConfigNotFoundError('fc2cmadb 演员页需要登录。请配置环境变量 FC2CMADB_COOKIE（登录后的 remember_web 令牌），详情见路由说明。');
+            throw new ConfigNotFoundError('fc2cmadb 演员页返回 403：所提供的 FC2CMADB_COOKIE 令牌无效或已过期。请重新登录源站、复制 remember_web 令牌值并更新环境变量（改动后需重新部署）。');
         }
         throw new Error(`访问 ${url} 被拒绝（403）`);
     }
@@ -257,7 +257,7 @@ export async function collectArticles(
 export function requireCookie(): string {
     const cookie = config.fc2cmadb?.cookie;
     if (!cookie) {
-        throw new ConfigNotFoundError('fc2cmadb 演员页需要登录。请配置环境变量 FC2CMADB_COOKIE 为登录后的 remember_web 令牌值，详情见路由说明。');
+        throw new ConfigNotFoundError('未检测到 FC2CMADB_COOKIE 环境变量，演员路由不可用。请在 Vercel 项目 Settings > Environment Variables 添加该变量（值为 remember_web 令牌），确保勾选 Production 环境并重新部署。');
     }
     return cookie;
 }
