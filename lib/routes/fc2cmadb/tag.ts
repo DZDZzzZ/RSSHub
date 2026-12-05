@@ -32,11 +32,11 @@ async function handler(ctx: Context): Promise<Data> {
     const encodedTag = encodeURIComponent(tag);
     const url = `${baseUrl}/tags/${encodedTag}`;
 
-    const { articles, page } = await fetchArticles(url);
+    const { articles, page } = await fetchArticles(url, { anonymous: true });
     const tagName = (page.props.tag_name as string) ?? tag;
 
     const all = await collectArticles(articles, async (query) => {
-        const result = await fetchArticles(url, { query });
+        const result = await fetchArticles(url, { query, anonymous: true });
         return result.articles;
     }, limit);
 

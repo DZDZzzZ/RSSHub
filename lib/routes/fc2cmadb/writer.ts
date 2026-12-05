@@ -34,6 +34,7 @@ async function handler(ctx: Context): Promise<Data> {
     const { articles, page } = await fetchArticles(url, {
         lazy: true,
         component: 'Writers/Show',
+        anonymous: true,
     });
     const writer = page.props.writer ?? { name: slug, slug };
     const writerName = writer.name ?? slug;
@@ -43,6 +44,7 @@ async function handler(ctx: Context): Promise<Data> {
             lazy: true,
             component: 'Writers/Show',
             query,
+            anonymous: true,
         });
         return result.articles;
     }, limit);

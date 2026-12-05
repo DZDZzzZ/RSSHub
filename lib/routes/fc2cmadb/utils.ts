@@ -181,7 +181,22 @@ type RawResponse = {
  * 统一请求入口：带上当前 Cookie，响应后把服务器换发的新 Cookie 存回去。
  * 这是「像浏览器一样自我续期」的关键一步。
  */
-async function requestRaw(url: string, extraHeaders: Record<string, string> = {}): Promise<RawResponse> {
+async function requestRaw(url: string, extraHeaders: Record<string, string> = {}, options: { anonymous?: boolean } = {}): Promise<RawResponse> {
+    // 详情页这类不需要登录的请求，一律只带 ageVerified，
+    // 既不碰登录态，也不会把源站新发的游客 session 写进罐里（那是把有效会话挤掉的主因）。
+    if (options.anonymous) {
+        return (await ofetch.raw(url, {
+            responseType: 'text',
+            ignoreResponseError: true,
+            headers: {
+                'User-Agent': UA,
+                'Accept-Language': 'ja,en;q=0.9',
+                Cookie: AGE_COOKIE,
+                ...extraHeaders,
+            },
+        })) as unknown as RawResponse;
+    }
+
     const release = await acquireLock();
     try {
         const cookie = await currentCookie();
@@ -224,8 +239,8 @@ function parseInertiaBody(text: string, context: string): InertiaPage {
 }
 
 /** 抓取普通页面，返回 Inertia 的 data-page JSON */
-async function fetchPageData(url: string, cookieRequired = false, retried = false): Promise<InertiaPage> {
-    const response = await requestRaw(url);
+async function fetchPageData(url: string, cookieRequired = false, retried = false, anonymous = false): Promise<InertiaPage> {
+    const response = await requestRaw(url, {}, { anonymous });
 
     if (response.status === 403) {
         const hasCredential = (await currentCookie()) !== AGE_COOKIE;
@@ -263,22 +278,27 @@ export async function fetchArticles(
         lazy?: boolean;
         component?: string;
         cookieRequired?: boolean;
+        anonymous?: boolean;
         query?: Record<string, string>;
     } = {}
 ): Promise<{ articles: ArticlePaginator; page: InertiaPage }> {
-    const { lazy = false, component, cookieRequired = false, query } = options;
+    const { lazy = false, component, cookieRequired = false, anonymous = false, query } = options;
     const targetUrl = query ? `${url}?${new URLSearchParams(query).toString()}` : url;
 
     let page: InertiaPage;
     if (lazy) {
-        const seed = await fetchPageData(url, cookieRequired);
-        const response = await requestRaw(targetUrl, {
-            'X-Inertia': 'true',
-            'X-Inertia-Version': seed.version,
-            'X-Inertia-Partial-Component': component ?? seed.component,
-            'X-Inertia-Partial-Data': 'articles',
-            Accept: 'application/json',
-        });
+        const seed = await fetchPageData(url, cookieRequired, false, anonymous);
+        const response = await requestRaw(
+            targetUrl,
+            {
+                'X-Inertia': 'true',
+                'X-Inertia-Version': seed.version,
+                'X-Inertia-Partial-Component': component ?? seed.component,
+                'X-Inertia-Partial-Data': 'articles',
+                Accept: 'application/json',
+            },
+            { anonymous }
+        );
         const text = bodyText(response);
         try {
             const partial = JSON.parse(text) as InertiaPage;
@@ -304,18 +324,22 @@ export async function fetchArticles(
  */
 async function fetchArticleDetail(videoId: number | string): Promise<{ article: Article; actresses: Actress[] }> {
     const url = `${baseUrl}/articles/${videoId}`;
-    const seed = await fetchPageData(url);
+    const seed = await fetchPageData(url, false, false, true);
     const article = (seed.props.article ?? { video_id: videoId }) as Article;
 
     let actresses: Actress[] = [];
     try {
-        const response = await requestRaw(url, {
-            'X-Inertia': 'true',
-            'X-Inertia-Version': seed.version,
-            'X-Inertia-Partial-Component': 'Articles/Show',
-            'X-Inertia-Partial-Data': 'actresses',
-            Accept: 'application/json',
-        });
+        const response = await requestRaw(
+            url,
+            {
+                'X-Inertia': 'true',
+                'X-Inertia-Version': seed.version,
+                'X-Inertia-Partial-Component': 'Articles/Show',
+                'X-Inertia-Partial-Data': 'actresses',
+                Accept: 'application/json',
+            },
+            { anonymous: true }
+        );
         const page = JSON.parse(bodyText(response)) as InertiaPage;
         const raw = page?.props?.actresses;
         if (Array.isArray(raw)) {
