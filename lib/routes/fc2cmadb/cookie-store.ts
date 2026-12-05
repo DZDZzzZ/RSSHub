@@ -95,6 +95,15 @@ export async function writeCookie(key: string, value: string, ttlSeconds: number
     await globalCache.set(key, value, ttlSeconds);
 }
 
+/** 供诊断接口使用：Upstash 凭证是否注入、能否连通 */
+export async function kvStatus(): Promise<{ configured: boolean; ping: string }> {
+    if (!getCredentials()) {
+        return { configured: false, ping: 'no-credentials' };
+    }
+    const data = await call('/ping');
+    return { configured: true, ping: typeof data?.result === 'string' ? data.result : 'unreachable' };
+}
+
 export async function deleteCookie(key: string): Promise<void> {
     if (getCredentials()) {
         const data = await call(`/del/${encodeURIComponent(key)}`);

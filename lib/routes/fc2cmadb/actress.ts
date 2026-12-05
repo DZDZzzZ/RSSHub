@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, Route } from '@/types';
 
-import { baseUrl, collectArticles, ctxLimit, fetchArticles, requireCookie, toItems } from './utils';
+import { baseUrl, collectArticles, ctxLimit, diagnose, fetchArticles, requireCookie, toItems } from './utils';
 
 const defaultLimit = 30;
 
@@ -18,9 +18,12 @@ export const route: Route = {
 
 :::warning
 源站演员页对未登录访客一律返回 403，因此**必须**配置登录后的令牌：
-1. 浏览器登录 fc2cmadb.com（勾选「记住我」）；
-2. 开发者工具 → Application → Cookies → 复制 \`remember_web_...\` 那一项的 **Value**（一长串 \`eyJpdiI6...\`）；
-3. 配置环境变量 \`FC2CMADB_COOKIE\` 为**这段 Value 令牌本身**即可——\`ageVerified=true\` 与键名由路由自动补齐，无需填写完整 Cookie。填完整 Cookie 也能识别。
+1. 用**无痕窗口**登录 fc2cmadb.com，**勾选「记住我」**（不勾就不会签发 \`remember_web\`，普通窗口里看到的往往是几天前留下的旧值，早已作废）；
+2. 开发者工具 → Network → 找登录那个请求（\`/login\`）→ Response Headers → 复制 \`Set-Cookie\` 里 \`remember_web_...\` 的值；这是服务器刚签发、还没被用过的令牌，比从 Application 面板里抄更可靠；
+3. **复制完立刻关掉那个窗口**，不要再让它打开任何 fc2cmadb 页面——令牌是一次性的，浏览器先用一次，服务端这枚种子就作废了；
+4. 配置环境变量 \`FC2CMADB_COOKIE\` 为**这段 Value 令牌本身**即可——\`ageVerified=true\` 与键名由路由自动补齐，无需填写完整 Cookie。填完整 Cookie 也能识别。
+
+排查用：在演员路由后加 \`?debug=1\`，会直接返回种子是否被源站接受、缓存里有没有旧罐、Upstash 是否连通，不必靠猜。
 
 **强烈建议同时接一个免费 Upstash Redis**：源站的 session 只活 2 小时，且 \`remember_web\` 令牌每用一次就会被服务器换掉、旧的立即作废。浏览器能一直登录，是因为它会把服务器下发的新 Cookie 存下来；而静态环境变量做不到这一点，所以只配 \`FC2CMADB_COOKIE\` 时通常只能成功一两次就失效。在 Vercel 的 Storage（Marketplace）里一键装 Upstash Redis 并连到本项目，路由会自动识别 \`KV_REST_API_URL\` / \`KV_REST_API_TOKEN\`（或 Upstash 直连的 \`UPSTASH_REDIS_REST_URL\` / \`UPSTASH_REDIS_REST_TOKEN\`），把换发的新 Cookie 存进去实现自动续期，环境变量只需作为一个「曾经有效过」的种子。**不需要设置 \`CACHE_TYPE=redis\`**——那会把所有路由的缓存都写进 Redis，白烧免费额度。
 
@@ -44,10 +47,21 @@ export const route: Route = {
 };
 
 async function handler(ctx: Context): Promise<Data> {
-    await requireCookie();
     const id = ctx.req.param('id') ?? '';
-    const limit = ctxLimit(ctx, defaultLimit);
     const url = `${baseUrl}/actresses/${id}`;
+
+    if (ctx.req.query('debug') === '1') {
+        const report = await diagnose(`actresses/${id}`);
+        return {
+            title: 'fc2cmadb 诊断结果',
+            link: url,
+            description: `\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``,
+            item: [],
+        };
+    }
+
+    await requireCookie();
+    const limit = ctxLimit(ctx, defaultLimit);
 
     const { articles, page } = await fetchArticles(url, {
         lazy: true,

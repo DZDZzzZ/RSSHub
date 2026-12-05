@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { Context } from 'hono';
 import pMap from 'p-map';
 
@@ -7,7 +9,7 @@ import type { DataItem } from '@/types';
 import ofetch from '@/utils/ofetch';
 import { parseDate } from '@/utils/time';
 
-import { deleteCookie, readCookie, writeCookie } from './cookie-store';
+import { deleteCookie, kvStatus, readCookie, writeCookie } from './cookie-store';
 
 export const baseUrl = 'https://fc2cmadb.com';
 
@@ -418,4 +420,64 @@ export async function requireCookie(): Promise<void> {
 
 export function ctxLimit(ctx: Context, fallback: number): number {
     return resolveLimit(ctx.req.query('limit'), fallback);
+}
+
+function sha8(value: string): string {
+    return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+/**
+ * 诊断接口（?debug=1）：一次性把「种子是否有效、缓存里有什么、Upstash 是否连通」摊开，
+ * 避免在黑箱里反复试。不会输出令牌本身，只给长度与哈希前缀。
+ * 种子有效时顺手把换发的新 Cookie 存进罐，相当于完成首次续期。
+ */
+export async function diagnose(pagePath = 'actresses/11713'): Promise<Record<string, any>> {
+    const seed = buildSeedCookie(config.fc2cmadb?.cookie);
+    const seedPresent = seed !== AGE_COOKIE;
+
+    let cached: string | undefined;
+    try {
+        cached = await readCookie(COOKIE_CACHE_KEY);
+    } catch {
+        cached = undefined;
+    }
+
+    const kv = await kvStatus();
+
+    let upstream = 0;
+    let rotated: string[] = [];
+    try {
+        const response = (await ofetch.raw(`${baseUrl}/${pagePath}`, {
+            responseType: 'text',
+            ignoreResponseError: true,
+            headers: {
+                'User-Agent': UA,
+                'Accept-Language': 'ja,en;q=0.9',
+                Cookie: seed,
+            },
+        })) as unknown as RawResponse;
+        upstream = response.status;
+        const setCookies = setCookieHeaders(response.headers);
+        rotated = setCookies.map((item) => item.split('=')[0].trim());
+        if (response.status === 200 && rotated.includes(REMEMBER_WEB_KEY)) {
+            await persistCookie(mergeSetCookie(seed, setCookies));
+        }
+    } catch (error: any) {
+        return { kv, error: error?.message ?? String(error) };
+    }
+
+    return {
+        upstream,
+        rememberWebRotated: rotated.includes(REMEMBER_WEB_KEY),
+        setCookieNames: rotated,
+        envSeed: seedPresent ? { length: seed.length, sha8: sha8(seed) } : 'missing',
+        cachedJar: cached ? { length: cached.length, sha8: sha8(cached), hasRemember: cached.includes(REMEMBER_WEB_KEY) } : null,
+        kv,
+        verdict:
+            upstream === 200
+                ? '种子有效，已把换发的 Cookie 写入罐里'
+                : upstream === 403
+                  ? '令牌被判无效（403）：要么已作废，要么登录时没勾「记住我」'
+                  : `源站返回 ${upstream}`,
+    };
 }
