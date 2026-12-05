@@ -27,7 +27,7 @@ export const route: Route = {
 };
 
 async function handler(ctx: Context): Promise<Data> {
-    const slug = ctx.req.param('slug');
+    const slug = ctx.req.param('slug') ?? '';
     const limit = ctxLimit(ctx, defaultLimit);
     const url = `${baseUrl}/writers/${slug}`;
 

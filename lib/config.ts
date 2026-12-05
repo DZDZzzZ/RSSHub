@@ -133,6 +133,11 @@ type ConfigEnvKeys =
     | 'FANFOU_PASSWORD'
     | 'FANTIA_COOKIE'
     | 'FC2CMADB_COOKIE'
+    // Upstash Redis REST 凭证（Vercel 集成注入 KV_REST_API_*，Upstash 控制台注入 UPSTASH_REDIS_REST_*）
+    | 'KV_REST_API_URL'
+    | 'KV_REST_API_TOKEN'
+    | 'UPSTASH_REDIS_REST_URL'
+    | 'UPSTASH_REDIS_REST_TOKEN'
     | 'GAME_4399'
     | 'GELBOORU_API_KEY'
     | 'GELBOORU_USER_ID'
@@ -485,6 +490,8 @@ export type Config = {
     };
     fc2cmadb: {
         cookie?: string;
+        kvUrl?: string;
+        kvToken?: string;
     };
     game4399: {
         cookie?: string;
@@ -1046,6 +1053,8 @@ const calculateValue = () => {
         },
         fc2cmadb: {
             cookie: envs.FC2CMADB_COOKIE,
+            kvUrl: envs.KV_REST_API_URL || envs.UPSTASH_REDIS_REST_URL,
+            kvToken: envs.KV_REST_API_TOKEN || envs.UPSTASH_REDIS_REST_TOKEN,
         },
         game4399: {
             cookie: envs.GAME_4399,

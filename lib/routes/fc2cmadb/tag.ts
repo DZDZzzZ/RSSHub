@@ -27,7 +27,7 @@ export const route: Route = {
 };
 
 async function handler(ctx: Context): Promise<Data> {
-    const tag = ctx.req.param('tag');
+    const tag = ctx.req.param('tag') ?? '';
     const limit = ctxLimit(ctx, defaultLimit);
     const encodedTag = encodeURIComponent(tag);
     const url = `${baseUrl}/tags/${encodedTag}`;

@@ -4,9 +4,10 @@ import pMap from 'p-map';
 import { config } from '@/config';
 import ConfigNotFoundError from '@/errors/types/config-not-found';
 import type { DataItem } from '@/types';
-import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
 import { parseDate } from '@/utils/time';
+
+import { deleteCookie, readCookie, writeCookie } from './cookie-store';
 
 export const baseUrl = 'https://fc2cmadb.com';
 
@@ -15,8 +16,6 @@ const REMEMBER_WEB_KEY = 'remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d'
 const COOKIE_CACHE_KEY = 'fc2cmadb:cookie';
 const COOKIE_CACHE_TTL = 30 * 24 * 60 * 60;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-const { globalCache } = cache;
 
 type InertiaPage = {
     component: string;
@@ -130,8 +129,8 @@ async function currentCookie(): Promise<string> {
         return cachedCookie;
     }
     try {
-        const stored = await globalCache.get(COOKIE_CACHE_KEY);
-        if (typeof stored === 'string' && stored.length > 0) {
+        const stored = await readCookie(COOKIE_CACHE_KEY);
+        if (stored) {
             cachedCookie = stored;
             return stored;
         }
@@ -145,7 +144,7 @@ async function currentCookie(): Promise<string> {
 async function persistCookie(cookie: string): Promise<void> {
     cachedCookie = cookie;
     try {
-        await globalCache.set(COOKIE_CACHE_KEY, cookie, COOKIE_CACHE_TTL);
+        await writeCookie(COOKIE_CACHE_KEY, cookie, COOKIE_CACHE_TTL);
     } catch {
         // 写缓存失败不影响本次请求
     }
@@ -155,7 +154,7 @@ async function persistCookie(cookie: string): Promise<void> {
 async function resetCookie(): Promise<void> {
     cachedCookie = buildSeedCookie(config.fc2cmadb?.cookie);
     try {
-        await globalCache.set(COOKIE_CACHE_KEY, '', 1);
+        await deleteCookie(COOKIE_CACHE_KEY);
     } catch {
         // ignore
     }
@@ -412,7 +411,7 @@ export async function requireCookie(): Promise<void> {
     const cookie = await currentCookie();
     if (!cookie || cookie === AGE_COOKIE) {
         throw new ConfigNotFoundError(
-            '未检测到 FC2CMADB_COOKIE 环境变量，演员路由不可用。请在 Vercel 项目 Settings > Environment Variables 添加该变量（值为 remember_web 令牌），确保勾选 Production 环境并重新部署。'
+            '未检测到可用的 fc2cmadb 登录态（演员路由需要登录）。请在 Vercel 项目 Settings > Environment Variables 添加 FC2CMADB_COOKIE（值为浏览器里的 remember_web 令牌），勾选 Production 后重新部署；若已在 Vercel Storage 里装了 Upstash Redis，路由拿到一次有效种子后会自动续期，无需再手动更新。'
         );
     }
 }
