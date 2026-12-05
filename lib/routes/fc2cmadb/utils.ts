@@ -274,7 +274,9 @@ export async function fetchArticles(
         });
         const text = bodyText(response);
         try {
-            page = JSON.parse(text) as InertiaPage;
+            const partial = JSON.parse(text) as InertiaPage;
+            // 局部重载只回 articles，actress 等首屏 prop 会丢，用首屏那份补回来
+            page = { ...partial, props: { ...seed.props, ...partial.props } };
         } catch {
             throw new Error(`未能从 ${targetUrl} 获取文章列表（HTTP ${response.status}，返回内容不是 JSON）`);
         }
