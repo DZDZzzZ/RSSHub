@@ -9,7 +9,7 @@ import type { DataItem } from '@/types';
 import ofetch from '@/utils/ofetch';
 import { parseDate } from '@/utils/time';
 
-import { deleteCookie, kvStatus, readCookie, writeCookie } from './cookie-store';
+import { acquireLock, deleteCookie, kvStatus, readCookie, writeCookie } from './cookie-store';
 
 export const baseUrl = 'https://fc2cmadb.com';
 
@@ -182,26 +182,33 @@ type RawResponse = {
  * 这是「像浏览器一样自我续期」的关键一步。
  */
 async function requestRaw(url: string, extraHeaders: Record<string, string> = {}): Promise<RawResponse> {
-    const cookie = await currentCookie();
-    const response = (await ofetch.raw(url, {
-        responseType: 'text',
-        ignoreResponseError: true,
-        headers: {
-            'User-Agent': UA,
-            'Accept-Language': 'ja,en;q=0.9',
-            Cookie: cookie,
-            ...extraHeaders,
-        },
-    })) as unknown as RawResponse;
+    const release = await acquireLock();
+    try {
+        const cookie = await currentCookie();
+        const response = (await ofetch.raw(url, {
+            responseType: 'text',
+            ignoreResponseError: true,
+            headers: {
+                'User-Agent': UA,
+                'Accept-Language': 'ja,en;q=0.9',
+                Cookie: cookie,
+                ...extraHeaders,
+            },
+        })) as unknown as RawResponse;
 
-    const setCookies = setCookieHeaders(response.headers);
-    if (setCookies.length > 0) {
-        const merged = mergeSetCookie(cookie, setCookies);
-        if (merged !== cookie) {
-            await persistCookie(merged);
+        // 只在成功响应时把新 Cookie 写回：403 那种是源站给游客新建的 session，
+        // 写进去会把手里有效的会话挤掉，越救越死。
+        const setCookies = setCookieHeaders(response.headers);
+        if (response.status >= 200 && response.status < 300 && setCookies.length > 0) {
+            const merged = mergeSetCookie(cookie, setCookies);
+            if (merged !== cookie) {
+                await persistCookie(merged);
+            }
         }
+        return response;
+    } finally {
+        await release();
     }
-    return response;
 }
 
 function bodyText(response: RawResponse): string {

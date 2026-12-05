@@ -95,6 +95,32 @@ export async function writeCookie(key: string, value: string, ttlSeconds: number
     await globalCache.set(key, value, ttlSeconds);
 }
 
+const LOCK_KEY = 'fc2cmadb:lock';
+
+/**
+ * 让 Cookie 罐的「读 → 请求 → 写」在一段时间内串行化。
+ * Vercel 会并发跑多个实例，源站每次响应都会 migrate session 并销毁旧 session id，
+ * 两个实例同时拿着同一个 session 去请求，必然有一个被打成游客；一旦那时候
+ * remember 令牌也被消耗，罐就彻底死了。所以写回必须排队。
+ */
+export async function acquireLock(ttlMs = 10_000, waitMs = 3_000): Promise<() => Promise<void>> {
+    if (!getCredentials()) {
+        return async () => {};
+    }
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+        const data = await call(`/set/${encodeURIComponent(LOCK_KEY)}/1?NX=true&PX=${ttlMs}`);
+        if (data?.result === 'OK') {
+            return async () => {
+                await call(`/del/${encodeURIComponent(LOCK_KEY)}`);
+            };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    // 抢不到锁就别死等，直接放行（丢一次会话比整个请求超时好）
+    return async () => {};
+}
+
 /** 供诊断接口使用：Upstash 凭证是否注入、能否连通 */
 export async function kvStatus(): Promise<{ configured: boolean; ping: string }> {
     if (!getCredentials()) {
