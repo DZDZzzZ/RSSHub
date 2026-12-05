@@ -79,6 +79,20 @@ function buildSeedCookie(raw?: string): string {
     return `${AGE_COOKIE}; ${REMEMBER_WEB_KEY}=${value}`;
 }
 
+/**
+ * 查询串里的种子需要还原：URL 里裸写的 `+` 会被解码成空格，而 base64 里的 `+`
+ * 恰好是合法字符。按 `;` 分段、每段内把空格还原成 `+`、再用 `; ` 拼回，
+ * 这样整串 Cookie 的段间空格不会被误伤（否则 `; ` 会变成 `;+`，键名前面多出一个 `+`，
+ * 服务端就认不出 remember_web，直接按游客返回 403）。
+ */
+function normalizeSeed(raw: string): string {
+    return raw
+        .split(';')
+        .map((piece) => piece.trim().replaceAll(' ', '+'))
+        .filter(Boolean)
+        .join('; ');
+}
+
 function parseJar(raw: string): Map<string, string> {
     const jar = new Map<string, string>();
     for (const piece of raw.split(';')) {
@@ -466,7 +480,7 @@ function sha8(value: string): string {
  */
 export async function diagnose(pagePath = 'actresses/11713', seedOverride?: string): Promise<Record<string, any>> {
     // 允许直接用 ?seed=<令牌> 试跑一枚候选令牌，免去「改环境变量 + 重新部署」这一轮
-    const override = seedOverride ? buildSeedCookie(seedOverride.replaceAll(' ', '+').trim()) : undefined;
+    const override = seedOverride ? buildSeedCookie(normalizeSeed(seedOverride)) : undefined;
     const seed = override ?? buildSeedCookie(config.fc2cmadb?.cookie);
     const seedPresent = seed !== AGE_COOKIE;
 
