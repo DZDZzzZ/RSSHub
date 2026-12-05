@@ -52,11 +52,20 @@ async function handler(ctx: Context): Promise<Data> {
 
     if (ctx.req.query('debug') === '1') {
         const report = await diagnose(`actresses/${id}`);
+        const text = JSON.stringify(report, null, 2);
+        // RSSHub 的空 item 会被拦成 "this route is empty"，所以包成一条占位 entry
         return {
             title: 'fc2cmadb 诊断结果',
             link: url,
-            description: `\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\``,
-            item: [],
+            description: `\`\`\`json\n${text}\n\`\`\``,
+            item: [
+                {
+                    title: `诊断：${report.verdict ?? 'unknown'}`,
+                    link: url,
+                    description: `<pre>${text}</pre>`,
+                    pubDate: new Date().toISOString(),
+                },
+            ],
         };
     }
 
