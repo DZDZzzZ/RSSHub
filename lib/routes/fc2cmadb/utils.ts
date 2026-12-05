@@ -396,7 +396,7 @@ function buildItem(article: Article, actresses: Actress[]): DataItem {
 }
 
 /** 把文章列表转换成 RSS item：逐部抓取详情，按 limit 截断，限量并发 */
-export async function toItems(articles: Article[], limit: number): Promise<DataItem[]> {
+export async function toItems(articles: Article[], limit: number, exclude: string[] = []): Promise<DataItem[]> {
     const picked = articles.slice(0, limit);
     const details = await pMap(
         picked,
@@ -410,19 +410,37 @@ export async function toItems(articles: Article[], limit: number): Promise<DataI
         },
         { concurrency: 5 }
     );
-    return details.map(({ article, actresses }) => buildItem(article, actresses));
+    // 列表页拿不到女優名，这里用详情补一次匹配；命中就丢掉，宁缺不污染
+    return details.filter(({ article, actresses }) => !isExcluded(article, actresses, exclude)).map(({ article, actresses }) => buildItem(article, actresses));
 }
+
+// 屏蔽词过滤后需要往回翻页补齐条数，给个上限防止一屏全是屏蔽词时把源站翻穿
+const MAX_PAGES = 8;
 
 /** 根据分页器计算并抓取后续页，直到达到 limit 或没有下一页 */
 export async function collectArticles(
     first: ArticlePaginator,
     fetchMore: (query: Record<string, string>) => Promise<ArticlePaginator>,
-    limit: number
+    limit: number,
+    exclude: string[] = []
 ): Promise<Article[]> {
-    const collected = [...first.data];
-    let paginator = first;
+    // 列表页已带标题/販売者/タグ，命中屏蔽词的作品直接跳过，连详情页都不抓
+    const seen = new Set<string>();
+    const keep = (articles: Article[]) =>
+        articles.filter((article) => {
+            const key = String(article.video_id);
+            if (seen.has(key) || isExcluded(article, [], exclude)) {
+                return false;
+            }
+            seen.add(key);
+            return true;
+        });
 
-    while (collected.length < limit) {
+    const collected = keep(first.data);
+    let paginator = first;
+    let pages = 1;
+
+    while (collected.length < limit && pages < MAX_PAGES) {
         let query: Record<string, string> | null = null;
         if (paginator.next_cursor) {
             query = { cursor: paginator.next_cursor };
@@ -441,8 +459,9 @@ export async function collectArticles(
         if (!nextPage.data?.length) {
             break;
         }
-        collected.push(...nextPage.data);
+        collected.push(...keep(nextPage.data));
         paginator = nextPage;
+        pages += 1;
         if (paginator.current_page && paginator.last_page && paginator.current_page >= paginator.last_page) {
             break;
         }
@@ -467,6 +486,40 @@ export async function requireCookie(): Promise<void> {
 
 export function ctxLimit(ctx: Context, fallback: number): number {
     return resolveLimit(ctx.req.query('limit'), fallback);
+}
+
+/**
+ * 屏蔽关键词：命中任意一个就把该作品从 feed 里去掉。
+ * 支持环境变量 `FC2CMADB_EXCLUDE`（长期生效，所有路由共用）与查询参数 `?exclude=`
+ * （临时追加），用 `|`、逗号或换行分隔；大小写不敏感，按「包含」匹配。
+ */
+const KEYWORD_SEPARATOR = /[|,\n]/;
+
+function splitKeywords(raw?: string): string[] {
+    return (raw ?? '')
+        .split(KEYWORD_SEPARATOR)
+        .map((keyword) => keyword.trim().toLowerCase())
+        .filter(Boolean);
+}
+
+export function excludeKeywords(ctx: Context): string[] {
+    return [...new Set([...splitKeywords(config.fc2cmadb?.exclude), ...splitKeywords(ctx.req.query('exclude'))])];
+}
+
+/** 命中屏蔽词返回 true；参与匹配的字段：标题、販売者、タグ、女優 */
+function isExcluded(article: Article, actresses: Actress[], keywords: string[]): boolean {
+    if (keywords.length === 0) {
+        return false;
+    }
+    const text = [
+        article.title ?? '',
+        article.writer?.name ?? '',
+        ...(article.tags ?? []).map((tag) => tag.name ?? ''),
+        ...actresses.map((actress) => actress.name ?? ''),
+    ]
+        .join('\n')
+        .toLowerCase();
+    return keywords.some((keyword) => text.includes(keyword));
 }
 
 function sha8(value: string): string {

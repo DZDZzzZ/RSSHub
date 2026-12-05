@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 
 import type { Data, Route } from '@/types';
 
-import { baseUrl, collectArticles, ctxLimit, diagnose, fetchArticles, requireCookie, toItems } from './utils';
+import { baseUrl, collectArticles, ctxLimit, diagnose, excludeKeywords, fetchArticles, requireCookie, toItems } from './utils';
 
 const defaultLimit = 30;
 
@@ -28,6 +28,7 @@ export const route: Route = {
 **强烈建议同时接一个免费 Upstash Redis**：源站的 session 只活 2 小时，且 \`remember_web\` 令牌每用一次就会被服务器换掉、旧的立即作废。浏览器能一直登录，是因为它会把服务器下发的新 Cookie 存下来；而静态环境变量做不到这一点，所以只配 \`FC2CMADB_COOKIE\` 时通常只能成功一两次就失效。在 Vercel 的 Storage（Marketplace）里一键装 Upstash Redis 并连到本项目，路由会自动识别 \`KV_REST_API_URL\` / \`KV_REST_API_TOKEN\`（或 Upstash 直连的 \`UPSTASH_REDIS_REST_URL\` / \`UPSTASH_REDIS_REST_TOKEN\`），把换发的新 Cookie 存进去实现自动续期，环境变量只需作为一个「曾经有效过」的种子。**不需要设置 \`CACHE_TYPE=redis\`**——那会把所有路由的缓存都写进 Redis，白烧免费额度。
 
 每条 item 会抓取影片详情页，包含 ID、販売者、女優、モザイク、販売日、収録時間、タグ 等日文原始字段。可用通用参数 \`?limit=\` 调整条数。
+\n**屏蔽关键词**：在地址后加 \`?exclude=关键词1|关键词2\`，标题、販売者、タグ、女優 任一字段命中即剔除该作品（大小写不敏感，支持逗号分隔）。想长期生效就配环境变量 \`FC2CMADB_EXCLUDE\`（用 \`|\` 或逗号分隔），三条路由共用同一份名单；查询参数会在它基础上临时追加。剔除后条数不足时会自动多翻一页补齐（最多 8 页），也可以直接加大 \`?limit=\`。
 :::`,
     radar: [
         {
@@ -71,6 +72,7 @@ async function handler(ctx: Context): Promise<Data> {
 
     await requireCookie();
     const limit = ctxLimit(ctx, defaultLimit);
+    const exclude = excludeKeywords(ctx);
 
     const { articles, page } = await fetchArticles(url, {
         lazy: true,
@@ -88,12 +90,12 @@ async function handler(ctx: Context): Promise<Data> {
             cookieRequired: true,
         });
         return result.articles;
-    }, limit);
+    }, limit, exclude);
 
     return {
         title: `FC2CMADB - ${actressName} 作品`,
         link: url,
         description: `FC2CMADB 演员 ${actressName} 的最新作品`,
-        item: await toItems(all, limit),
+        item: await toItems(all, limit, exclude),
     };
 }
