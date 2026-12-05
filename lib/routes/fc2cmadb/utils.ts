@@ -4,6 +4,7 @@ import pMap from 'p-map';
 import { config } from '@/config';
 import ConfigNotFoundError from '@/errors/types/config-not-found';
 import type { DataItem } from '@/types';
+import cache from '@/utils/cache';
 import ofetch from '@/utils/ofetch';
 import { parseDate } from '@/utils/time';
 
@@ -11,6 +12,11 @@ export const baseUrl = 'https://fc2cmadb.com';
 
 const AGE_COOKIE = 'ageVerified=true';
 const REMEMBER_WEB_KEY = 'remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d';
+const COOKIE_CACHE_KEY = 'fc2cmadb:cookie';
+const COOKIE_CACHE_TTL = 30 * 24 * 60 * 60;
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const { globalCache } = cache;
 
 type InertiaPage = {
     component: string;
@@ -53,46 +59,184 @@ export function resolveLimit(raw: string | undefined, fallback: number): number 
 }
 
 /**
- * 组装 Cookie。
- * - 未配置：仅带 ageVerified=true（详情页/列表页匿名可读）
- * - 配置的是 remember_web 令牌值：自动补 ageVerified 与固定键名
- * - 配置的是完整 Cookie 串：补齐 ageVerified 后原样使用
+ * 环境变量里填的东西有三种可能，统一归一成一个 Cookie 串作为「种子」：
+ * - 未配置：只有 ageVerified=true（列表页/详情页匿名可读）
+ * - remember_web 令牌值：自动补齐 ageVerified 与固定键名
+ * - 完整 Cookie 串：补齐 ageVerified 后原样使用
  */
-function buildCookie(raw?: string): string {
+function buildSeedCookie(raw?: string): string {
     if (!raw) {
         return AGE_COOKIE;
     }
     const value = raw.trim();
+    if (!value) {
+        return AGE_COOKIE;
+    }
     if (/ageVerified=|remember_web|fc2cmadb-session|XSRF-TOKEN|cf_clearance/.test(value)) {
-        return value.includes('ageVerified') ? value : `${AGE_COOKIE}; ${value}`;
+        return /ageVerified/.test(value) ? value : `${AGE_COOKIE}; ${value}`;
     }
     return `${AGE_COOKIE}; ${REMEMBER_WEB_KEY}=${value}`;
 }
 
-function buildHeaders(extra: Record<string, string> = {}): Record<string, string> {
-    const headers: Record<string, string> = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        'Accept-Language': 'ja,en;q=0.9',
-        Cookie: buildCookie(config.fc2cmadb?.cookie),
-        ...extra,
-    };
-    return headers;
+function parseJar(raw: string): Map<string, string> {
+    const jar = new Map<string, string>();
+    for (const piece of raw.split(';')) {
+        const index = piece.indexOf('=');
+        if (index > 0) {
+            jar.set(piece.slice(0, index).trim(), piece.slice(index + 1).trim());
+        }
+    }
+    return jar;
+}
+
+function serializeJar(jar: Map<string, string>): string {
+    return [...jar.entries()]
+        .filter(([, value]) => value !== '')
+        .map(([name, value]) => `${name}=${value}`)
+        .join('; ');
+}
+
+/**
+ * 把响应头里的 Set-Cookie 合并进当前 Cookie 罐。
+ * 站点每次响应都会换发新的 session / remember_web，浏览器就是靠这一步保持登录的。
+ */
+function mergeSetCookie(base: string, setCookies: string[]): string {
+    const jar = parseJar(base);
+    for (const raw of setCookies) {
+        const pair = raw.split(';')[0];
+        const index = pair.indexOf('=');
+        if (index <= 0) {
+            continue;
+        }
+        const name = pair.slice(0, index).trim();
+        const value = pair.slice(index + 1).trim();
+        if (!name) {
+            continue;
+        }
+        const expired = /\bmax-age=0\b/i.test(raw) || /expires=thu,\s*01\s*jan\s*1970/i.test(raw);
+        if (expired || value === '') {
+            jar.delete(name);
+        } else {
+            jar.set(name, value);
+        }
+    }
+    return serializeJar(jar);
+}
+
+let cachedCookie: string | undefined;
+
+async function currentCookie(): Promise<string> {
+    if (cachedCookie) {
+        return cachedCookie;
+    }
+    try {
+        const stored = await globalCache.get(COOKIE_CACHE_KEY);
+        if (typeof stored === 'string' && stored.length > 0) {
+            cachedCookie = stored;
+            return stored;
+        }
+    } catch {
+        // 缓存不可用时退回环境变量种子
+    }
+    cachedCookie = buildSeedCookie(config.fc2cmadb?.cookie);
+    return cachedCookie;
+}
+
+async function persistCookie(cookie: string): Promise<void> {
+    cachedCookie = cookie;
+    try {
+        await globalCache.set(COOKIE_CACHE_KEY, cookie, COOKIE_CACHE_TTL);
+    } catch {
+        // 写缓存失败不影响本次请求
+    }
+}
+
+/** 清掉缓存里的 Cookie，退回环境变量种子（用于种子换新后立刻生效） */
+async function resetCookie(): Promise<void> {
+    cachedCookie = buildSeedCookie(config.fc2cmadb?.cookie);
+    try {
+        await globalCache.set(COOKIE_CACHE_KEY, '', 1);
+    } catch {
+        // ignore
+    }
+}
+
+function setCookieHeaders(headers: Headers): string[] {
+    const withGetter = headers as Headers & { getSetCookie?: () => string[] };
+    if (typeof withGetter.getSetCookie === 'function') {
+        return withGetter.getSetCookie();
+    }
+    const single = headers.get('set-cookie');
+    return single ? [single] : [];
+}
+
+type RawResponse = {
+    status: number;
+    headers: Headers;
+    _data?: unknown;
+};
+
+/**
+ * 统一请求入口：带上当前 Cookie，响应后把服务器换发的新 Cookie 存回去。
+ * 这是「像浏览器一样自我续期」的关键一步。
+ */
+async function requestRaw(url: string, extraHeaders: Record<string, string> = {}): Promise<RawResponse> {
+    const cookie = await currentCookie();
+    const response = (await ofetch.raw(url, {
+        responseType: 'text',
+        ignoreResponseError: true,
+        headers: {
+            'User-Agent': UA,
+            'Accept-Language': 'ja,en;q=0.9',
+            Cookie: cookie,
+            ...extraHeaders,
+        },
+    })) as unknown as RawResponse;
+
+    const setCookies = setCookieHeaders(response.headers);
+    if (setCookies.length > 0) {
+        const merged = mergeSetCookie(cookie, setCookies);
+        if (merged !== cookie) {
+            await persistCookie(merged);
+        }
+    }
+    return response;
+}
+
+function bodyText(response: RawResponse): string {
+    return typeof response._data === 'string' ? response._data : '';
+}
+
+function parseInertiaBody(text: string, context: string): InertiaPage {
+    const match = text.match(/<script data-page="app" type="application\/json">([\s\S]*?)<\/script>/);
+    if (!match) {
+        throw new Error(`无法从 ${context} 解析 Inertia 页面数据`);
+    }
+    return JSON.parse(match[1]) as InertiaPage;
 }
 
 /** 抓取普通页面，返回 Inertia 的 data-page JSON */
-async function fetchPageData(url: string, cookieRequired = false): Promise<InertiaPage> {
-    const response = await ofetch<string>(url, {
-        headers: buildHeaders(),
-        responseType: 'text',
-    });
-    const match = response.match(/<script data-page="app" type="application\/json">([\s\S]*?)<\/script>/);
-    if (!match) {
-        throw new Error(`无法从 ${url} 解析 Inertia 页面数据`);
+async function fetchPageData(url: string, cookieRequired = false, retried = false): Promise<InertiaPage> {
+    const response = await requestRaw(url);
+
+    if (response.status === 403) {
+        const hasCredential = (await currentCookie()) !== AGE_COOKIE;
+        if (hasCredential && !retried) {
+            await resetCookie();
+            return fetchPageData(url, cookieRequired, true);
+        }
+        if (cookieRequired) {
+            throw new ConfigNotFoundError(
+                'fc2cmadb 演员页返回 403：登录态已失效。请重新登录源站，复制 remember_web_... 的 Value 更新 FC2CMADB_COOKIE 并重新部署；若已配置 Redis，路由会在拿到有效种子后自动续期，无需再次手动更新。'
+            );
+        }
+        throw new Error(`访问 ${url} 被拒绝（403）`);
     }
-    const page = JSON.parse(match[1]) as InertiaPage;
+
+    const page = parseInertiaBody(bodyText(response), url);
     if (page?.component === 'Error' && page?.props?.status === 403) {
         if (cookieRequired) {
-            throw new ConfigNotFoundError('fc2cmadb 演员页返回 403：所提供的 FC2CMADB_COOKIE 令牌无效或已过期。请重新登录源站、复制 remember_web 令牌值并更新环境变量（改动后需重新部署）。');
+            throw new ConfigNotFoundError('fc2cmadb 演员页返回 403：登录态已失效，请更新 FC2CMADB_COOKIE。');
         }
         throw new Error(`访问 ${url} 被拒绝（403）`);
     }
@@ -120,14 +264,19 @@ export async function fetchArticles(
     let page: InertiaPage;
     if (lazy) {
         const seed = await fetchPageData(url, cookieRequired);
-        page = await ofetch<InertiaPage>(targetUrl, {
-            headers: buildHeaders({
-                'X-Inertia': 'true',
-                'X-Inertia-Version': seed.version,
-                'X-Inertia-Partial-Component': component ?? seed.component,
-                'X-Inertia-Partial-Data': 'articles',
-            }),
+        const response = await requestRaw(targetUrl, {
+            'X-Inertia': 'true',
+            'X-Inertia-Version': seed.version,
+            'X-Inertia-Partial-Component': component ?? seed.component,
+            'X-Inertia-Partial-Data': 'articles',
+            Accept: 'application/json',
         });
+        const text = bodyText(response);
+        try {
+            page = JSON.parse(text) as InertiaPage;
+        } catch {
+            throw new Error(`未能从 ${targetUrl} 获取文章列表（HTTP ${response.status}，返回内容不是 JSON）`);
+        }
     } else {
         page = await fetchPageData(targetUrl, cookieRequired);
     }
@@ -150,14 +299,14 @@ async function fetchArticleDetail(videoId: number | string): Promise<{ article: 
 
     let actresses: Actress[] = [];
     try {
-        const page = await ofetch<InertiaPage>(url, {
-            headers: buildHeaders({
-                'X-Inertia': 'true',
-                'X-Inertia-Version': seed.version,
-                'X-Inertia-Partial-Component': 'Articles/Show',
-                'X-Inertia-Partial-Data': 'actresses',
-            }),
+        const response = await requestRaw(url, {
+            'X-Inertia': 'true',
+            'X-Inertia-Version': seed.version,
+            'X-Inertia-Partial-Component': 'Articles/Show',
+            'X-Inertia-Partial-Data': 'actresses',
+            Accept: 'application/json',
         });
+        const page = JSON.parse(bodyText(response)) as InertiaPage;
         const raw = page?.props?.actresses;
         if (Array.isArray(raw)) {
             actresses = raw as Actress[];
@@ -254,12 +403,18 @@ export async function collectArticles(
     return collected.slice(0, limit);
 }
 
-export function requireCookie(): string {
-    const cookie = config.fc2cmadb?.cookie;
-    if (!cookie) {
-        throw new ConfigNotFoundError('未检测到 FC2CMADB_COOKIE 环境变量，演员路由不可用。请在 Vercel 项目 Settings > Environment Variables 添加该变量（值为 remember_web 令牌），确保勾选 Production 环境并重新部署。');
+/**
+ * 校验演员路由可用的凭证。
+ * 优先用 Redis 里自动续期的 Cookie，其次才是环境变量种子——
+ * 这样只要种子曾经有效过一次，之后就不再依赖环境变量。
+ */
+export async function requireCookie(): Promise<void> {
+    const cookie = await currentCookie();
+    if (!cookie || cookie === AGE_COOKIE) {
+        throw new ConfigNotFoundError(
+            '未检测到 FC2CMADB_COOKIE 环境变量，演员路由不可用。请在 Vercel 项目 Settings > Environment Variables 添加该变量（值为 remember_web 令牌），确保勾选 Production 环境并重新部署。'
+        );
     }
-    return cookie;
 }
 
 export function ctxLimit(ctx: Context, fallback: number): number {

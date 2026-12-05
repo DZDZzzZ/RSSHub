@@ -22,6 +22,8 @@ export const route: Route = {
 2. 开发者工具 → Application → Cookies → 复制 \`remember_web_...\` 那一项的 **Value**（一长串 \`eyJpdiI6...\`）；
 3. 配置环境变量 \`FC2CMADB_COOKIE\` 为**这段 Value 令牌本身**即可——\`ageVerified=true\` 与键名由路由自动补齐，无需填写完整 Cookie。填完整 Cookie 也能识别。
 
+**强烈建议同时配置 Redis（免费 Upstash 即可）**：源站的 session 只活 2 小时，且 \`remember_web\` 令牌每用一次就会被服务器换掉、旧的立即作废。浏览器能一直登录，是因为它会把服务器下发的新 Cookie 存下来；而静态环境变量做不到这一点，所以只配 \`FC2CMADB_COOKIE\` 时通常只能成功一两次就失效。配置 \`CACHE_TYPE=redis\` 与 \`REDIS_URL\` 后，本路由会把响应里换发的新 Cookie 写回 Redis，实现和浏览器一致的自动续期，环境变量只需作为一个「曾经有效过」的种子。
+
 每条 item 会抓取影片详情页，包含 ID、販売者、女優、モザイク、販売日、収録時間、タグ 等日文原始字段。可用通用参数 \`?limit=\` 调整条数。
 :::`,
     radar: [
@@ -42,7 +44,7 @@ export const route: Route = {
 };
 
 async function handler(ctx: Context): Promise<Data> {
-    requireCookie();
+    await requireCookie();
     const id = ctx.req.param('id');
     const limit = ctxLimit(ctx, defaultLimit);
     const url = `${baseUrl}/actresses/${id}`;
