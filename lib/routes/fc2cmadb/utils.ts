@@ -395,29 +395,50 @@ function buildItem(article: Article, actresses: Actress[]): DataItem {
     return item;
 }
 
-/** 把文章列表转换成 RSS item：逐部抓取详情，按 limit 截断，限量并发 */
+/** 把文章列表转换成 RSS item：分批抓详情、边抓边筛，凑满 limit 条为止 */
 export async function toItems(articles: Article[], limit: number, exclude: string[] = []): Promise<DataItem[]> {
-    const picked = articles.slice(0, limit);
-    const details = await pMap(
-        picked,
-        async (article) => {
-            try {
-                return await fetchArticleDetail(article.video_id);
-            } catch {
-                // 详情抓取失败时退回列表页已有信息
-                return { article, actresses: [] as Actress[] };
+    const queue = articles.slice();
+    const items: DataItem[] = [];
+    // 详情页的标签比列表页全，这里筛掉的会比列表阶段更多，所以要留出候选余量
+    let budget = Math.max(limit, Math.min(queue.length, limit * 2));
+
+    while (items.length < limit && queue.length > 0 && budget > 0) {
+        // 多取两条做冗余，避免筛掉之后每轮只推进一条、白跑一趟
+        const take = Math.min(queue.length, Math.max(1, limit - items.length + 2), budget);
+        const batch = queue.splice(0, take);
+        budget -= take;
+
+        const details = await pMap(
+            batch,
+            async (article) => {
+                try {
+                    return await fetchArticleDetail(article.video_id);
+                } catch {
+                    // 详情抓取失败时退回列表页已有信息
+                    return { article, actresses: [] as Actress[] };
+                }
+            },
+            { concurrency: 5 }
+        );
+
+        for (const { article, actresses } of details) {
+            if (isExcluded(article, actresses, exclude)) {
+                continue;
             }
-        },
-        { concurrency: 5 }
-    );
-    // 列表页拿不到女優名，这里用详情补一次匹配；命中就丢掉，宁缺不污染
-    return details.filter(({ article, actresses }) => !isExcluded(article, actresses, exclude)).map(({ article, actresses }) => buildItem(article, actresses));
+            items.push(buildItem(article, actresses));
+            if (items.length >= limit) {
+                break;
+            }
+        }
+    }
+
+    return items;
 }
 
 // 屏蔽词过滤后需要往回翻页补齐条数，给个上限防止一屏全是屏蔽词时把源站翻穿
 const MAX_PAGES = 8;
 
-/** 根据分页器计算并抓取后续页，直到达到 limit 或没有下一页 */
+/** 根据分页器计算并抓取后续页，直到候选数达标或没有下一页 */
 export async function collectArticles(
     first: ArticlePaginator,
     fetchMore: (query: Record<string, string>) => Promise<ArticlePaginator>,
@@ -436,11 +457,13 @@ export async function collectArticles(
             return true;
         });
 
+    // 开了屏蔽词就多备一些候选，详情页再筛一轮才不至于比 limit 少
+    const target = exclude.length > 0 ? limit * 2 : limit;
     const collected = keep(first.data);
     let paginator = first;
     let pages = 1;
 
-    while (collected.length < limit && pages < MAX_PAGES) {
+    while (collected.length < target && pages < MAX_PAGES) {
         let query: Record<string, string> | null = null;
         if (paginator.next_cursor) {
             query = { cursor: paginator.next_cursor };
@@ -467,7 +490,7 @@ export async function collectArticles(
         }
     }
 
-    return collected.slice(0, limit);
+    return collected.slice(0, target);
 }
 
 /**
