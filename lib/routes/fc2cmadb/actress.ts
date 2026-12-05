@@ -23,7 +23,7 @@ export const route: Route = {
 3. **复制完立刻关掉那个窗口**，不要再让它打开任何 fc2cmadb 页面——令牌是一次性的，浏览器先用一次，服务端这枚种子就作废了；
 4. 配置环境变量 \`FC2CMADB_COOKIE\` 为**这段 Value 令牌本身**即可——\`ageVerified=true\` 与键名由路由自动补齐，无需填写完整 Cookie。填完整 Cookie 也能识别。
 
-排查用：在演员路由后加 \`?debug=1\`，会直接返回种子是否被源站接受、缓存里有没有旧罐、Upstash 是否连通，不必靠猜。
+排查用：在演员路由后加 \`?debug=1\`，会直接返回种子是否被源站接受、缓存里有没有旧罐、Upstash 是否连通，不必靠猜。再加 \`&seed=<令牌>\` 可以直接试跑一枚候选令牌（令牌里的 \`+\` 要写成 \`%2B\`），**免去改环境变量和重新部署**；只要判定有效，换发后的 Cookie 会立刻写进 Redis，普通路由当场可用。
 
 **强烈建议同时接一个免费 Upstash Redis**：源站的 session 只活 2 小时，且 \`remember_web\` 令牌每用一次就会被服务器换掉、旧的立即作废。浏览器能一直登录，是因为它会把服务器下发的新 Cookie 存下来；而静态环境变量做不到这一点，所以只配 \`FC2CMADB_COOKIE\` 时通常只能成功一两次就失效。在 Vercel 的 Storage（Marketplace）里一键装 Upstash Redis 并连到本项目，路由会自动识别 \`KV_REST_API_URL\` / \`KV_REST_API_TOKEN\`（或 Upstash 直连的 \`UPSTASH_REDIS_REST_URL\` / \`UPSTASH_REDIS_REST_TOKEN\`），把换发的新 Cookie 存进去实现自动续期，环境变量只需作为一个「曾经有效过」的种子。**不需要设置 \`CACHE_TYPE=redis\`**——那会把所有路由的缓存都写进 Redis，白烧免费额度。
 
@@ -51,7 +51,7 @@ async function handler(ctx: Context): Promise<Data> {
     const url = `${baseUrl}/actresses/${id}`;
 
     if (ctx.req.query('debug') === '1') {
-        const report = await diagnose(`actresses/${id}`);
+        const report = await diagnose(`actresses/${id}`, ctx.req.query('seed'));
         const text = JSON.stringify(report, null, 2);
         // RSSHub 的空 item 会被拦成 "this route is empty"，所以包成一条占位 entry
         return {

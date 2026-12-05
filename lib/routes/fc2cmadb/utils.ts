@@ -431,8 +431,10 @@ function sha8(value: string): string {
  * 避免在黑箱里反复试。不会输出令牌本身，只给长度与哈希前缀。
  * 种子有效时顺手把换发的新 Cookie 存进罐，相当于完成首次续期。
  */
-export async function diagnose(pagePath = 'actresses/11713'): Promise<Record<string, any>> {
-    const seed = buildSeedCookie(config.fc2cmadb?.cookie);
+export async function diagnose(pagePath = 'actresses/11713', seedOverride?: string): Promise<Record<string, any>> {
+    // 允许直接用 ?seed=<令牌> 试跑一枚候选令牌，免去「改环境变量 + 重新部署」这一轮
+    const override = seedOverride ? buildSeedCookie(seedOverride.replaceAll(' ', '+').trim()) : undefined;
+    const seed = override ?? buildSeedCookie(config.fc2cmadb?.cookie);
     const seedPresent = seed !== AGE_COOKIE;
 
     let cached: string | undefined;
@@ -468,14 +470,15 @@ export async function diagnose(pagePath = 'actresses/11713'): Promise<Record<str
 
     return {
         upstream,
+        testedSeedFrom: override ? 'query(?seed=)' : 'env(FC2CMADB_COOKIE)',
         rememberWebRotated: rotated.includes(REMEMBER_WEB_KEY),
         setCookieNames: rotated,
-        envSeed: seedPresent ? { length: seed.length, sha8: sha8(seed) } : 'missing',
+        testedSeed: seedPresent ? { length: seed.length, sha8: sha8(seed) } : 'missing',
         cachedJar: cached ? { length: cached.length, sha8: sha8(cached), hasRemember: cached.includes(REMEMBER_WEB_KEY) } : null,
         kv,
         verdict:
             upstream === 200
-                ? '种子有效，已把换发的 Cookie 写入罐里'
+                ? '令牌有效，换发后的 Cookie 已写入罐里，普通路由现在就能用'
                 : upstream === 403
                   ? '令牌被判无效（403）：要么已作废，要么登录时没勾「记住我」'
                   : `源站返回 ${upstream}`,
