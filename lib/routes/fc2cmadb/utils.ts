@@ -461,8 +461,14 @@ export async function diagnose(pagePath = 'actresses/11713', seedOverride?: stri
         upstream = response.status;
         const setCookies = setCookieHeaders(response.headers);
         rotated = setCookies.map((item) => item.split('=')[0].trim());
-        if (response.status === 200 && rotated.includes(REMEMBER_WEB_KEY)) {
-            await persistCookie(mergeSetCookie(seed, setCookies));
+        // 只要源站给了 200，就把「种子 + 新下发的 session/XSRF」写进罐里。
+        // 实测恢复登录时站点并不会换发 remember_web，所以不能只在换发时才落盘，
+        // 否则罐里永远留着旧的 session，普通路由仍旧 403。
+        if (response.status === 200) {
+            const merged = mergeSetCookie(seed, setCookies);
+            if (merged !== seed) {
+                await persistCookie(merged);
+            }
         }
     } catch (error: any) {
         return { kv, error: error?.message ?? String(error) };
@@ -478,7 +484,7 @@ export async function diagnose(pagePath = 'actresses/11713', seedOverride?: stri
         kv,
         verdict:
             upstream === 200
-                ? '令牌有效，换发后的 Cookie 已写入罐里，普通路由现在就能用'
+                ? '令牌有效，Cookie 罐已写入（含源站新下发的 session），普通路由现在就能用'
                 : upstream === 403
                   ? '令牌被判无效（403）：要么已作废，要么登录时没勾「记住我」'
                   : `源站返回 ${upstream}`,
