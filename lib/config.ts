@@ -132,6 +132,8 @@ type ConfigEnvKeys =
     | 'FANFOU_USERNAME'
     | 'FANFOU_PASSWORD'
     | 'FANTIA_COOKIE'
+    | 'FC2CMADB_COOKIE'
+    | 'FC2CMADB_EXCLUDE'
     | 'GAME_4399'
     | 'GELBOORU_API_KEY'
     | 'GELBOORU_USER_ID'
@@ -153,6 +155,8 @@ type ConfigEnvKeys =
     | 'KEMONO_ASSETS_URL'
     | 'KEMONO_ROOT_URL'
     | 'KEYLOL_COOKIE'
+    | 'KV_REST_API_TOKEN'
+    | 'KV_REST_API_URL'
     | 'LASTFM_API_KEY'
     | 'LOCALS_SESSION'
     | 'LOFTER_COOKIE'
@@ -246,6 +250,8 @@ type ConfigEnvKeys =
     | 'TWITTER_THIRD_PARTY_API'
     | 'UESTC_BBS_COOKIE'
     | 'UESTC_BBS_AUTH_STR'
+    | 'UPSTASH_REDIS_REST_TOKEN'
+    | 'UPSTASH_REDIS_REST_URL'
     | 'WEIBO_APP_KEY'
     | 'WEIBO_APP_SECRET'
     | 'WEIBO_COOKIES'
@@ -481,6 +487,12 @@ export type Config = {
     };
     fantia: {
         cookies?: string;
+    };
+    fc2cmadb: {
+        cookie?: string;
+        exclude?: string;
+        kvUrl?: string;
+        kvToken?: string;
     };
     game4399: {
         cookie?: string;
@@ -1039,6 +1051,12 @@ const calculateValue = () => {
         },
         fantia: {
             cookies: envs.FANTIA_COOKIE,
+        },
+        fc2cmadb: {
+            cookie: envs.FC2CMADB_COOKIE,
+            exclude: envs.FC2CMADB_EXCLUDE,
+            kvUrl: envs.KV_REST_API_URL || envs.UPSTASH_REDIS_REST_URL,
+            kvToken: envs.KV_REST_API_TOKEN || envs.UPSTASH_REDIS_REST_TOKEN,
         },
         game4399: {
             cookie: envs.GAME_4399,
